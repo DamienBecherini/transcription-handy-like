@@ -1,0 +1,13 @@
+# AMD or Intel graphics on a Linux host, on top of compose.yaml (see "Choose the model and the device" in the README).
+services:
+  transcription:
+    image: transcription-handy-like:local-gpu
+    build:
+      args:
+        GPU: "1"
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:?group of the card: stat -c %g /dev/dri/renderD128}"
+    environment:
+      TRANSCRIPTION_DEVICE: ${TRANSCRIPTION_DEVICE:-gpu}

@@ -9,8 +9,14 @@ Environment variables:
   TRANSCRIPTION_API_KEY        if set, required as "Authorization: Bearer …" on /v1/*
   TRANSCRIPTION_ALLOWED_ORIGINS  web origins allowed to call /v1/* from a browser, comma-separated (none by default)
   TRANSCRIPTION_CUSTOM_WORDS   file of custom words (one per line), reloaded when it changes
-  TRANSCRIPTION_LANGUAGE       language assumed when the request gives none (used to remove "euh")
-  TRANSCRIPTION_THREADS        compute threads for Parakeet (0 = automatic)
+  TRANSCRIPTION_LANGUAGE       language assumed when the request gives none (used to remove "euh", and
+                               to put a French sentence before very short clips: primer.py)
+  TRANSCRIPTION_MODEL          speech recognition model: parakeet-ultra (default) or cohere-transcribe-2; only this one is
+                               downloaded and loaded (models.py)
+  TRANSCRIPTION_QUANTIZATION   another size of that model than its default one (models.py)
+  TRANSCRIPTION_DEVICE         cpu (default), gpu, or a part of the name of a device ("arc", "nvidia")
+  TRANSCRIPTION_THREADS        compute threads on the processor (0 = automatic)
+`python -m transcription` takes the same settings as options.
 Transcribed text is never written to the log, only durations.
 
 Browsers: a web page can send a multipart upload to any address without asking the server first, so any site
@@ -32,13 +38,14 @@ from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadF
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
-from . import audio
+from . import audio, models
 from .engine import RATE, Cancelled, Engine
+from .recognizer import TranscribeCpp, UnsupportedLanguage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("transcription")
 
-MODEL_NAME = "parakeet-ultra"
+MODEL = models.speech(os.environ.get("TRANSCRIPTION_MODEL"))
 API_KEY = os.environ.get("TRANSCRIPTION_API_KEY", "")
 LANGUAGE = os.environ.get("TRANSCRIPTION_LANGUAGE", "") or None
 ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in os.environ.get("TRANSCRIPTION_ALLOWED_ORIGINS", "").split(",")
@@ -46,11 +53,20 @@ ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in os.environ.get("TRANSCRIPTION_
 engine: Engine | None = None
 
 
+def build() -> Engine:
+    t = time.perf_counter()
+    recognizer = TranscribeCpp(MODEL, os.environ.get("TRANSCRIPTION_QUANTIZATION") or None,
+                               os.environ.get("TRANSCRIPTION_DEVICE") or "cpu",
+                               int(os.environ.get("TRANSCRIPTION_THREADS") or "0"))
+    recognizer.check_language(LANGUAGE)            # a wrong setting stops the start, not every request
+    log.info("%s loaded on %s in %.1f s", MODEL.id, recognizer.device.description, time.perf_counter() - t)
+    return Engine(recognizer, os.environ.get("TRANSCRIPTION_CUSTOM_WORDS"))
+
+
 @asynccontextmanager
 async def lifespan(_app):
     global engine
-    engine = await run_in_threadpool(Engine, os.environ.get("TRANSCRIPTION_CUSTOM_WORDS"),
-                                     int(os.environ.get("TRANSCRIPTION_THREADS", "0")))
+    engine = await run_in_threadpool(build)
     yield
 
 
@@ -90,7 +106,7 @@ async def health():
 @app.get("/v1/models")
 async def list_models(authorization: str | None = Header(None)):
     check_key(authorization)
-    return {"object": "list", "data": [{"id": MODEL_NAME, "object": "model", "owned_by": "local"}]}
+    return {"object": "list", "data": [{"id": MODEL.id, "object": "model", "owned_by": "local"}]}
 
 
 DISCONNECT_CHECK_S = 0.5
@@ -117,7 +133,7 @@ async def run_watched(request: Request, work, *args):
 
 
 @app.post("/v1/audio/transcriptions")
-async def transcriptions(request: Request, file: UploadFile = File(...), model: str = Form(MODEL_NAME),
+async def transcriptions(request: Request, file: UploadFile = File(...), model: str = Form(MODEL.id),
                          language: str | None = Form(None), prompt: str | None = Form(None),
                          response_format: str = Form("json"), temperature: float | None = Form(None),
                          authorization: str | None = Header(None)):
@@ -133,6 +149,8 @@ async def transcriptions(request: Request, file: UploadFile = File(...), model: 
     t_decode = time.perf_counter() - t0
     try:
         return await _transcribe(request, pcm, language, response_format, t0, t_decode)
+    except UnsupportedLanguage as e:
+        raise HTTPException(400, str(e)) from e
     except Cancelled:
         log.info("cancelled: the client left after %.1f s (audio %.1f s)", time.perf_counter() - t0, len(pcm) / RATE)
         return Response(status_code=CLIENT_GONE)

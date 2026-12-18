@@ -21,6 +21,11 @@ TRANSCRIPTION_MEMORY=4g
 TRANSCRIPTION_THREADS=0
 TRANSCRIPTION_LANGUAGE=
 TRANSCRIPTION_MODELS=models
+TRANSCRIPTION_MODEL=parakeet-ultra
+TRANSCRIPTION_QUANTIZATION=
+TRANSCRIPTION_DEVICE=
+COMPOSE_FILE=
+RENDER_GID=
 
 fail() { echo "Error: $*" >&2; exit 1; }
 
@@ -29,7 +34,7 @@ read_conf() {  # the file is parsed, never executed
   while IFS='=' read -r k v || [ -n "$k" ]; do
     v="${v%$'\r'}"
     case "$k" in
-      TRANSCRIPTION_HOST|TRANSCRIPTION_PORT|TRANSCRIPTION_API_KEY|TRANSCRIPTION_MEMORY|TRANSCRIPTION_THREADS|TRANSCRIPTION_LANGUAGE|TRANSCRIPTION_MODELS)
+      TRANSCRIPTION_HOST|TRANSCRIPTION_PORT|TRANSCRIPTION_API_KEY|TRANSCRIPTION_MEMORY|TRANSCRIPTION_THREADS|TRANSCRIPTION_LANGUAGE|TRANSCRIPTION_MODELS|TRANSCRIPTION_MODEL|TRANSCRIPTION_QUANTIZATION|TRANSCRIPTION_DEVICE|COMPOSE_FILE|RENDER_GID)
         printf -v "$k" '%s' "$v" ;;
     esac
   done < "$1"
@@ -71,6 +76,7 @@ ask_questions() {
     esac
   fi
 
+  ask "Model: parakeet-ultra (25 languages, light) or cohere-transcribe-2 (14 languages, more accurate on difficult sound, needs a graphics card to be fast)" "$TRANSCRIPTION_MODEL"; TRANSCRIPTION_MODEL=$ANSWER
   ask "Memory limit" "$TRANSCRIPTION_MEMORY"; TRANSCRIPTION_MEMORY=$ANSWER
   ask "CPU threads (0 = automatic)" "$TRANSCRIPTION_THREADS"; TRANSCRIPTION_THREADS=$ANSWER
   ask "Models: Docker volume name or absolute path" "$TRANSCRIPTION_MODELS"; TRANSCRIPTION_MODELS=$ANSWER
@@ -82,6 +88,11 @@ validate() {
   [[ "$TRANSCRIPTION_MEMORY" =~ ^[0-9]+[mMgG]$ ]] || fail "invalid memory limit (examples: 2g, 1500m): $TRANSCRIPTION_MEMORY"
   [[ "$TRANSCRIPTION_THREADS" =~ ^[0-9]+$ ]] || fail "invalid thread count: $TRANSCRIPTION_THREADS"
   [[ "$TRANSCRIPTION_LANGUAGE" =~ ^[a-z]{0,3}$ ]] || fail "invalid language code: $TRANSCRIPTION_LANGUAGE"
+  case "$TRANSCRIPTION_MODEL" in parakeet-ultra|cohere-transcribe-2) ;; *) fail "unknown model: $TRANSCRIPTION_MODEL" ;; esac
+  [[ "$TRANSCRIPTION_QUANTIZATION" =~ ^[A-Z0-9_]*$ ]] || fail "invalid quantization: $TRANSCRIPTION_QUANTIZATION"
+  [[ "$TRANSCRIPTION_DEVICE" =~ ^[A-Za-z0-9\ ]*$ ]] || fail "invalid device: $TRANSCRIPTION_DEVICE"
+  [[ "$COMPOSE_FILE" =~ ^[A-Za-z0-9._:/-]*$ ]] || fail "invalid COMPOSE_FILE: $COMPOSE_FILE"
+  [[ "$RENDER_GID" =~ ^[0-9]*$ ]] || fail "invalid RENDER_GID: $RENDER_GID"
   [[ "$TRANSCRIPTION_MODELS" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "invalid models location: $TRANSCRIPTION_MODELS"
   [[ -z "$TRANSCRIPTION_API_KEY" || "$TRANSCRIPTION_API_KEY" =~ ^[A-Za-z0-9._~-]+$ ]] || fail "the API key may only contain letters, digits and . _ ~ -"
   case "$TRANSCRIPTION_HOST" in
@@ -100,6 +111,11 @@ TRANSCRIPTION_MEMORY=$TRANSCRIPTION_MEMORY
 TRANSCRIPTION_THREADS=$TRANSCRIPTION_THREADS
 TRANSCRIPTION_LANGUAGE=$TRANSCRIPTION_LANGUAGE
 TRANSCRIPTION_MODELS=$TRANSCRIPTION_MODELS
+TRANSCRIPTION_MODEL=$TRANSCRIPTION_MODEL
+TRANSCRIPTION_QUANTIZATION=$TRANSCRIPTION_QUANTIZATION
+TRANSCRIPTION_DEVICE=$TRANSCRIPTION_DEVICE
+RENDER_GID=$RENDER_GID
+${COMPOSE_FILE:+COMPOSE_FILE=$COMPOSE_FILE}
 EOF
   )
 }
@@ -156,10 +172,11 @@ check_docker
 check_resources
 write_env
 
+[ -z "$COMPOSE_FILE" ] || export COMPOSE_FILE
 docker compose build
 if [[ "$TRANSCRIPTION_MODELS" == */* ]]; then  # a host folder must belong to the unprivileged user of the image
   mkdir -p "$TRANSCRIPTION_MODELS"
-  docker run --rm --user 0 -v "$TRANSCRIPTION_MODELS:/models" --entrypoint chown transcription-handy-like:local 1000:1000 /models
+  docker run --rm --user 0 -v "$TRANSCRIPTION_MODELS:/models" --entrypoint chown "$(docker compose config --images | head -1)" 1000:1000 /models
 fi
 docker compose up -d
 wait_ready

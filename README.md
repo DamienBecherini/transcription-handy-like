@@ -18,7 +18,7 @@
 
 ---
 
-Self-hosted speech-to-text server with an OpenAI-compatible API (`POST /v1/audio/transcriptions`). It runs on the CPU with the **Parakeet Ultra** model (25 European languages) and returns word timestamps.
+Self-hosted speech-to-text server with an OpenAI-compatible API (`POST /v1/audio/transcriptions`). It runs on the CPU with the **Parakeet Ultra** model (25 European languages) and returns word timestamps. With a graphics card, it can run **Cohere Transcribe 2.0** instead, more accurate on difficult sound ([choose](#choose-the-model-and-the-device)).
 
 It is the recommended transcription server for **[dl-sub-dub](https://github.com/DamienBecherini/dl-sub-dub)**, which turns videos into subtitle files. It also works alone with any OpenAI-compatible client, such as Open WebUI.
 
@@ -52,7 +52,7 @@ cd transcription-handy-like
 ./install.sh
 ```
 
-The script asks for the port, who can reach the server, the API key, the memory limit and where to keep the models. It offers to install Docker on Linux if needed, writes your answers to `.env`, starts the service and waits until it is ready.
+The script asks for the port, who can reach the server, the API key, the model, the memory limit and where to keep the models. It offers to install Docker on Linux if needed, writes your answers to `.env`, starts the service and waits until it is ready.
 
 To install without questions, copy `.env.example`, fill it in, then run `./install.sh --config my-settings.env`.
 
@@ -75,7 +75,40 @@ With an API key, add `-H "Authorization: Bearer <key>"`.
 
 **Dictation (`json`, `text`, the default).** Handy's chain: voice detection keeps speech only, long recordings are cut in the middle of pauses, then custom words, filler words and stutters are cleaned up.
 
-**Subtitles (`verbose_json`).** Keeps the recording's timeline and returns OpenAI's format: `language`, `duration`, `text`, `segments`, `words` (`word`, `start`, `end`). The model does not report the language, so `language` is empty.
+**Subtitles (`verbose_json`).** Keeps the recording's timeline and returns OpenAI's format: `language`, `duration`, `text`, `segments`, `words` (`word`, `start`, `end`). The models do not report the language, so `language` is empty.
+
+## Choose the model and the device
+
+A server loads one model, and downloads only that one.
+
+| `TRANSCRIPTION_MODEL` | Languages | Download | Choose it for |
+| --- | --- | --- | --- |
+| `parakeet-ultra` (default) | 25 European ones, found by the model | 0.7 GB | a machine without a graphics card, clear sound |
+| `cohere-transcribe-2` | 14: en, fr, de, it, es, pt, el, nl, pl, zh, ja, ko, vi, ar; the `language` of the request is passed to the model, another one is refused (status 400) | 1.4 GB | difficult sound (several people, far from the microphone), with a graphics card or chip |
+
+Wrong words measured on 2026-12-17 on one German video of a family evening (552 words, sentence by sentence; the distance is simulated):
+
+| | Original sound | At 1 m | At 2 m | 12 s of audio |
+| --- | --- | --- | --- | --- |
+| Parakeet Ultra Q8_0 | 25% | 28% | 31% | 0.6 s on the CPU, 0.2 s on an Intel Arc 140T |
+| Cohere Transcribe 2.0 | 21% | 20% | 23% | 1.6 s on the CPU, 0.5 s on an Intel Arc 140T (Q8_0) |
+
+`TRANSCRIPTION_DEVICE` is `cpu` (default), `gpu`, or a part of the name of a device when there are several (`arc`, `nvidia`). The engine reaches NVIDIA, AMD and Intel graphics through Vulkan. Voice detection stays on the CPU.
+
+With Docker on Linux, add these lines to `.env`, then run `./install.sh` again:
+
+```
+# AMD or Intel graphics (RENDER_GID: the answer of  stat -c %g /dev/dri/renderD128)
+COMPOSE_FILE=compose.yaml:compose.gpu.yaml
+RENDER_GID=992
+
+# or an NVIDIA card, with the NVIDIA Container Toolkit installed
+COMPOSE_FILE=compose.yaml:compose.nvidia.yaml
+```
+
+Graphics were tested on Windows without Docker. The two Docker files for graphics build and start, but have not been tried on a real card yet: check that the log says `loaded on <your card>`.
+
+Adding a model that transcribe.cpp runs is one entry in `transcription/models.py`. Another engine is a second adapter in `transcription/recognizer.py`.
 
 ## Settings
 
@@ -85,7 +118,9 @@ Set these in `.env`, or as environment variables without Docker:
 | --- | --- |
 | `TRANSCRIPTION_API_KEY` | if set, required as a Bearer token on `/v1/*` |
 | `TRANSCRIPTION_ALLOWED_ORIGINS` | web origins allowed to call `/v1/*` from a browser, comma-separated; by default, requests from web pages (with an `Origin` header) are refused |
-| `TRANSCRIPTION_LANGUAGE` | language assumed when a request gives none (used to remove French fillers) |
+| `TRANSCRIPTION_LANGUAGE` | language assumed when a request gives none (used to remove French fillers, and to help with very short clips: see `transcription/primer.py`) |
+| `TRANSCRIPTION_MODEL`, `TRANSCRIPTION_DEVICE` | [see above](#choose-the-model-and-the-device) |
+| `TRANSCRIPTION_QUANTIZATION` | another size of the model than its default one (`transcription/models.py`) |
 | `TRANSCRIPTION_THREADS` | CPU threads, 0 = automatic |
 | `TRANSCRIPTION_CUSTOM_WORDS` | file of custom words, one per line, reloaded when it changes (without Docker) |
 
@@ -100,14 +135,16 @@ Python 3.12 and `ffmpeg` in the `PATH`:
 ```
 python -m venv .venv
 .venv/bin/pip install -r requirements.txt       # Windows: .venv/Scripts/python -m pip
-.venv/bin/python -m uvicorn transcription.server:app --port 8000
+.venv/bin/python -m transcription --port 8000
 ```
+
+The model and the device can be given there too: `--model cohere-transcribe-2 --device gpu`.
 
 On Windows, Smart App Control can block the unsigned native libraries with `WinError 4551`. Use Docker in that case.
 
 ## Performance
 
-Measured on a Core Ultra 9 285H, CPU only, Q8_0 quantization: 2.4 s of audio in 0.17 s, 21.6 s in 1.19 s, 54.7 s in 2.77 s. On an i5-4570: 0.32 s, 2.9 s and 6.9 s. Lower quantizations gain 10 to 12% on long recordings at the cost of text errors, so Q8_0 stays the default (`python -m transcription.bench` compares them).
+Measured with Parakeet Ultra on a Core Ultra 9 285H, CPU only, Q8_0 quantization: 2.4 s of audio in 0.17 s, 21.6 s in 1.19 s, 54.7 s in 2.77 s. On an i5-4570: 0.32 s, 2.9 s and 6.9 s. Lower quantizations gain 10 to 12% on long recordings at the cost of text errors, so Q8_0 stays the default (`python -m transcription.bench` compares them).
 
 ## Tests
 

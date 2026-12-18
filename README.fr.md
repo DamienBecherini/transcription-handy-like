@@ -18,7 +18,7 @@
 
 ---
 
-Serveur de transcription auto-hébergé, compatible avec l'API d'OpenAI (`POST /v1/audio/transcriptions`). Il tourne sur le processeur avec le modèle **Parakeet Ultra** (25 langues européennes) et renvoie les mots horodatés.
+Serveur de transcription auto-hébergé, compatible avec l'API d'OpenAI (`POST /v1/audio/transcriptions`). Il tourne sur le processeur avec le modèle **Parakeet Ultra** (25 langues européennes) et renvoie les mots horodatés. Avec une carte graphique, il peut utiliser à la place **Cohere Transcribe 2.0**, plus juste sur un son difficile ([choisir](#choisir-le-modèle-et-la-puce)).
 
 C'est le serveur recommandé pour **[dl-sub-dub](https://github.com/DamienBecherini/dl-sub-dub)**, qui produit les sous-titres de vos vidéos. Il fonctionne aussi seul avec tout client compatible OpenAI, comme Open WebUI.
 
@@ -52,9 +52,9 @@ cd transcription-handy-like
 ./install.sh
 ```
 
-Le script demande le port, qui peut joindre le serveur, la clé API, la limite de mémoire et l'emplacement des modèles. Sous Linux, il propose d'installer Docker si besoin, écrit vos réponses dans `.env`, démarre le service et attend qu'il soit prêt.
+Le script demande le port, qui peut joindre le serveur, la clé API, le modèle, la limite de mémoire et l'emplacement des modèles. Sous Linux, il propose d'installer Docker si besoin, écrit vos réponses dans `.env`, démarre le service et attend qu'il soit prêt.
 
-Pour installer sans questions, copiez `.env.example`, remplissez-le, puis lancez `./install.sh --config mes-reglages.env`.
+Pour installer sans questions, copiez `.env.example`, remplissez-le, puis lancez `./install.sh --config mes-reglages.env`. Réglages propres à Docker : `TRANSCRIPTION_HOST`, `TRANSCRIPTION_PORT`, `TRANSCRIPTION_MEMORY`, `TRANSCRIPTION_MODELS`.
 
 Prévoyez 3 Go de mémoire et 4 Go de disque. Un enregistrement de 31 minutes a été testé avec une limite de 2 Go, presque atteinte.
 
@@ -73,6 +73,39 @@ Avec une clé API, ajoutez `-H "Authorization: Bearer <clé>"`.
 
 **Annuler.** L'API d'OpenAI n'a pas de requête d'annulation : un client qui ne veut plus de la réponse ferme sa connexion. Le serveur s'en aperçoit et s'arrête entre deux morceaux (environ 30 s de parole) ; la requête suivante n'attend donc pas derrière un travail que personne ne lira. La requête se termine par le statut 499.
 
+## Choisir le modèle et la puce
+
+Un serveur charge un seul modèle, et ne télécharge que celui-là.
+
+| `TRANSCRIPTION_MODEL` | Langues | Téléchargement | À choisir pour |
+| --- | --- | --- | --- |
+| `parakeet-ultra` (par défaut) | 25 langues européennes, trouvées par le modèle | 0,7 Go | une machine sans carte graphique, un son clair |
+| `cohere-transcribe-2` | 14 : en, fr, de, it, es, pt, el, nl, pl, zh, ja, ko, vi, ar ; la langue de la requête (`language`) est donnée au modèle, une autre est refusée (statut 400) | 1,4 Go | un son difficile (plusieurs personnes, loin du micro), avec une carte ou une puce graphique |
+
+Mots faux mesurés le 17/12/2026 sur une vidéo allemande d'une soirée en famille (552 mots, phrase par phrase ; la distance est simulée) :
+
+| | Son d'origine | À 1 m | À 2 m | 12 s de son |
+| --- | --- | --- | --- | --- |
+| Parakeet Ultra Q8_0 | 25 % | 28 % | 31 % | 0,6 s sur le processeur, 0,2 s sur une Intel Arc 140T |
+| Cohere Transcribe 2.0 | 21 % | 20 % | 23 % | 1,6 s sur le processeur, 0,5 s sur une Intel Arc 140T (Q8_0) |
+
+`TRANSCRIPTION_DEVICE` vaut `cpu` (par défaut), `gpu`, ou une partie du nom d'une puce s'il y en a plusieurs (`arc`, `nvidia`). Le moteur passe par Vulkan pour les cartes NVIDIA, AMD et Intel. La détection de voix reste sur le processeur.
+
+Avec Docker sous Linux, ajoutez ces lignes à `.env`, puis relancez `./install.sh` :
+
+```
+# Carte ou puce AMD ou Intel (RENDER_GID : la réponse de  stat -c %g /dev/dri/renderD128)
+COMPOSE_FILE=compose.yaml:compose.gpu.yaml
+RENDER_GID=992
+
+# ou carte NVIDIA, avec le NVIDIA Container Toolkit installé
+COMPOSE_FILE=compose.yaml:compose.nvidia.yaml
+```
+
+Les cartes graphiques ont été essayées sous Windows sans Docker. Les deux fichiers Docker pour carte graphique se construisent et démarrent, mais n'ont pas encore été essayés sur une vraie carte : vérifiez que le journal indique `loaded on <votre carte>`.
+
+Ajouter un modèle que transcribe.cpp sait lire : une entrée dans `transcription/models.py`. Un autre moteur : un second adaptateur dans `transcription/recognizer.py`.
+
 ## Sans Docker
 
 Python 3.12 et `ffmpeg` dans le `PATH` :
@@ -80,22 +113,24 @@ Python 3.12 et `ffmpeg` dans le `PATH` :
 ```
 python -m venv .venv
 .venv/bin/pip install -r requirements.txt       # Windows : .venv/Scripts/pip
-.venv/bin/python -m uvicorn transcription.server:app --port 8000
+.venv/bin/python -m transcription --port 8000
 ```
+
+Le modèle et la puce peuvent aussi se donner là : `--model cohere-transcribe-2 --device gpu`.
 
 Sous Windows, le contrôle intelligent des applications peut bloquer les bibliothèques natives non signées (`WinError 4551`). Utilisez alors Docker.
 
-Variables : `TRANSCRIPTION_API_KEY`, `TRANSCRIPTION_ALLOWED_ORIGINS`, `TRANSCRIPTION_CUSTOM_WORDS`, `TRANSCRIPTION_LANGUAGE`, `TRANSCRIPTION_THREADS` (voir `transcription/server.py`). Par défaut, les requêtes venues d'une page web (en-tête `Origin`) sont refusées sur `/v1/*`. Le texte transcrit n'est jamais journalisé.
+Variables : `TRANSCRIPTION_API_KEY`, `TRANSCRIPTION_ALLOWED_ORIGINS`, `TRANSCRIPTION_CUSTOM_WORDS`, `TRANSCRIPTION_LANGUAGE`, `TRANSCRIPTION_MODEL`, `TRANSCRIPTION_DEVICE`, `TRANSCRIPTION_QUANTIZATION`, `TRANSCRIPTION_THREADS` (voir `transcription/server.py`). `TRANSCRIPTION_LANGUAGE=fr` enlève les « euh » et aide à reconnaître un mot dit seul (`transcription/primer.py`). Par défaut, les requêtes venues d'une page web (en-tête `Origin`) sont refusées sur `/v1/*`. Le texte transcrit n'est jamais journalisé.
 
 ## Chaîne (comme Handy)
 
 1. Décodage par ffmpeg (WebM/Opus du navigateur, WAV, MP3, M4A…) en PCM 16 kHz mono (`audio.py`).
 2. Détection de voix Silero VAD v6.2 : seuil 0,3, pré-roll 450 ms, démarrage 2 trames, maintien 450 ms ; seule la parole est gardée, silences du milieu compris ; aucune parole → texte vide ; moins de 1 s → complété jusqu'à 1,25 s (`vad.py`).
 3. Au-delà de 40 s : découpage au milieu des pauses, morceaux de 5 à 40 s, 30 s visés (`chunking.py`).
-4. Parakeet Ultra Q8_0 par transcribe.cpp, langue détectée par le modèle : le paramètre `language` n'a pas d'effet sur Ultra (documentation de transcribe.cpp) ; il sert seulement au point 5.
+4. Reconnaissance par transcribe.cpp (`recognizer.py`). Parakeet Ultra Q8_0 trouve la langue lui-même : le paramètre `language` n'a pas d'effet sur Ultra (documentation de transcribe.cpp) ; il sert seulement au point 5. Cohere le reçoit.
 5. Nettoyage du texte (`text.py`) : mots personnalisés (Levenshtein + Soundex, seuil 0,18), mots de remplissage (universels, plus « euh » si la langue est le français), mot répété 3 fois ou plus, espaces.
 
-Modèles épinglés (dépôt, révision, sha256) comme dans le catalogue de Handy (`models.py`), téléchargés au premier démarrage puis vérifiés.
+Modèles épinglés (dépôt, révision, sha256) dans `models.py`, comme dans le catalogue de Handy pour Parakeet et Silero, téléchargés au premier démarrage puis vérifiés.
 
 ## Mode sous-titres : mots horodatés (`response_format=verbose_json`)
 
@@ -107,7 +142,7 @@ morceaux de 40 s au plus, élargis de 0,2 s dans le silence voisin ; chaque morc
 format d'OpenAI : `language`, `duration`, `text`, `segments` (un par morceau), `words` (`word`, `start`, `end`).
 Mots de remplissage retirés ; pas de mots personnalisés dans ce mode (ils réécrivent des groupes de mots).
 Le fichier reçu passe par le disque avant ffmpeg (un MP4 dont l'index est à la fin ne se lit pas par un tube).
-Le modèle ne renvoie pas la langue (`language` vide) : le client la devine. Mesuré sur le PC : 22 s d'audio
+Les modèles ne renvoient pas la langue (`language` vide) : le client la devine. Mesuré sur le PC : 22 s d'audio
 en 1,3 s, mots datés à 40 ms près.
 
 ## Mots personnalisés

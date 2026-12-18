@@ -28,6 +28,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Sounds
+
+`transcription/primers/fr.wav` is a synthetic voice, generated with the model [`KittenML/kitten-tts-2-mini`](https://huggingface.co/KittenML/kitten-tts-2-mini) (Apache-2.0), voice Mathis.
+
 ## Dependencies
 
 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT, The transcribe.cpp authors) is installed from PyPI. Its packages carry their own license files, including those of ggml, miniz and Silero VAD. Other Python dependencies are listed in `requirements.txt`.
@@ -39,5 +43,6 @@ Models are not part of this repository. They are downloaded from Hugging Face on
 | Model | Repository | License |
 | --- | --- | --- |
 | Parakeet Ultra | `handy-computer/parakeet-ultra-gguf` | CC-BY-4.0 |
+| Cohere Transcribe 2.0 (if chosen) | `handy-computer/cohere-transcribe-2.0-gguf` | Apache-2.0 |
 | Silero VAD v6.2 | `handy-computer/silero-vad-v6.2-gguf` | MIT |
 | VoxLingua107 ECAPA | `handy-computer/lang-id-voxlingua107-ecapa-gguf` | Apache-2.0 |

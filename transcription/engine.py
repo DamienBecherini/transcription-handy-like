@@ -1,4 +1,4 @@
-"""Transcription chain: 16 kHz PCM → voice detection → (chunking) → Parakeet Ultra → text cleanup."""
+"""Transcription chain: 16 kHz PCM → voice detection → (chunking) → speech recognition (recognizer.py) → text cleanup."""
 import logging
 import threading
 import time
@@ -8,7 +8,8 @@ from pathlib import Path
 import numpy as np
 import transcribe_cpp
 
-from . import chunking, models, text, timestamps, vad
+from . import chunking, models, primer, text, timestamps, vad
+from .recognizer import Recognizer
 
 log = logging.getLogger("transcription")
 RATE = 16000
@@ -64,19 +65,19 @@ class CustomWords:
 
 
 class Engine:
-    def __init__(self, custom_words: str | None = None, threads: int = 0, quantization: str = "Q8_0"):
+    def __init__(self, recognizer: Recognizer, custom_words: str | None = None):
         cpu = next(d for d in transcribe_cpp.backends() if d.device_type == "cpu")
         t = time.perf_counter()
-        self.asr = transcribe_cpp.Model(models.fetch(models.ASR_VARIANTS[quantization]), device=cpu)
+        self.recognizer = recognizer
         self.silero = transcribe_cpp.Model(models.fetch(models.VAD), device=cpu)
-        self.session = self.asr.session(n_threads=threads)
         self.vad_session = self.silero.vad_session(n_threads=1)
         self.frame = self.silero.vad_info.frame_samples
-        self.lock = threading.Lock()   # one transcription at a time: the CPU is already 100% busy
+        self.lock = threading.Lock()   # one transcription at a time: it already takes the whole processor (or card)
         self.words = CustomWords(custom_words)
-        log.info("models loaded in %.1f s (VAD frame %d)", time.perf_counter() - t, self.frame)
+        log.info("voice detection loaded in %.1f s (VAD frame %d)", time.perf_counter() - t, self.frame)
 
     def transcribe(self, pcm: np.ndarray, language: str | None, cancelled=_never) -> Result:
+        self.recognizer.check_language(language)
         times = {}
         with self.lock:
             if cancelled():                    # gone while waiting for the lock
@@ -90,7 +91,6 @@ class Engine:
                 return res
 
             t = time.perf_counter()
-            speech = vad.pad(speech)
             chunks = [speech]
             if len(speech) > chunking.SINGLE:
                 seg = self.vad_session.run(speech, threshold=0.5, neg_threshold=0.35, min_speech_ms=250,
@@ -101,7 +101,8 @@ class Engine:
             for c in chunks:
                 if cancelled():
                     raise Cancelled()
-                texts.append(self.session.run(c).text.strip())
+                texts.append(primer.transcribe(lambda a: self.recognizer.text(a, language), c,
+                                               language if self.recognizer.primed else None))
             times["asr"] = time.perf_counter() - t
             times["chunks"] = len(chunks)
 
@@ -114,6 +115,7 @@ class Engine:
         """Timestamped words on the original timeline (subtitles): see timestamps.py.
         No custom words here (they rewrite groups of words), only filler words. `cancelled()` is checked before each
         chunk (about 30 s of speech): a client that leaves stops the work within seconds."""
+        self.recognizer.check_language(language)
         times = {}
         with self.lock:
             if cancelled():
@@ -128,12 +130,11 @@ class Engine:
             for a, b in chunks:
                 if cancelled():
                     raise Cancelled()
-                r = self.session.run(pcm[a:b], timestamps="word")
+                heard = self.recognizer.timed(pcm[a:b], language)
                 offset = a / RATE
-                words.extend(timestamps.Word(w.text, offset + w.t0_ms / 1000, offset + w.t1_ms / 1000)
-                             for w in r.words)
-                details.append((a / RATE, b / RATE, r.text.strip()))
-                seen_language = seen_language or getattr(r, "language", None)
+                words.extend(timestamps.Word(w.text, offset + w.start, offset + w.end) for w in heard.words)
+                details.append((a / RATE, b / RATE, heard.text))
+                seen_language = seen_language or heard.language
             times["asr"] = time.perf_counter() - t
             times["chunks"] = len(chunks)
         final_language = language or seen_language or None
